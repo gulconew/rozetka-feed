@@ -79,6 +79,8 @@ def main():
     ap.add_argument('--config', default='config.json')
     ap.add_argument('--state', default=None, help='state.json: offers published earlier (for lite feed)')
     ap.add_argument('--orig', default=None, help='full prom YML (shop groups, all offers): used to decide exclusion by shop group')
+    ap.add_argument('--overrides', default='group_overrides.json', help='{"site_group|prom_rubric": prom_rubric}')
+    ap.add_argument('--extra-cats', dest='extra_cats', default='extra_categories.json', help='{prom_rubric: name} for override targets absent in src')
     ap.add_argument('--catmap', default='category_map.json', help='{src category id: rozetka rz_id}')
     a = ap.parse_args()
     cfg = json.load(open(a.config, encoding='utf-8'))
@@ -106,6 +108,22 @@ def main():
                 group_by_code[code] = g
         for o in iter_offers(a.src):
             article_of[clean(o.get('id'))] = clean(o.findtext('article') or o.findtext('vendorCode'))
+    try:  # site group + prom rubric -> corrected prom rubric (reviewed by owner)
+        overrides = json.load(open(a.overrides, encoding='utf-8'))
+    except FileNotFoundError:
+        overrides = {}
+    try:
+        for k, v in json.load(open(a.extra_cats, encoding='utf-8')).items():
+            cats.setdefault(str(k), (v, None))
+    except FileNotFoundError:
+        pass
+
+    def gid_of(oid):
+        g = group_of.get(oid)
+        if g is None:
+            g = group_of.get(article_of.get(oid)) or group_by_code.get(article_of.get(oid))
+        return g
+
     def excluded_group(gid):
         ch = chain(gcats, gid)
         return bool(ch) and gcats[ch[0]][0] in excl_roots
@@ -165,6 +183,11 @@ def main():
             rep['excluded_category'] += 1
             continue
         oid = clean(o.get('id'))
+        if overrides:
+            new = overrides.get(f'{gid_of(oid)}|{cid}')
+            if new and new in cats and new != cid:
+                cid = new
+                rep['category_overridden_by_site_group'] += 1
         if not ID_RE.match(oid):
             rep['skip_bad_id'] += 1; issues.write(f'{oid}\tbad_id\t\n'); continue
         try:
