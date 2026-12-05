@@ -26,13 +26,27 @@ jobs:
             -A "rozetka-feed-builder/1.0" -o prom.xml "$PROM_FEED_URL"
           ls -la prom.xml
           tail -c 200 prom.xml | grep -q '</yml_catalog>'
+      - name: Download prom full export with shop groups (optional, 1 request)
+        env:
+          PROM_ORIG_URL: ${{ secrets.PROM_ORIG_URL }}
+        run: |
+          if [ -n "$PROM_ORIG_URL" ]; then
+            curl -fsS --retry 2 --retry-delay 60 --max-time 1500 --compressed \
+              -A "rozetka-feed-builder/1.0" -o orig.xml "$PROM_ORIG_URL"
+            tail -c 200 orig.xml | grep -q '</yml_catalog>'
+            ls -la orig.xml
+          else
+            echo "PROM_ORIG_URL not set: exclusion uses categories of the Rozetka export"
+          fi
       - name: Restore state
         run: |
           gh release download feeds -p state.json -D . || echo '{}' > state.json
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Build
-        run: python build.py prom.xml out --config config.json --state state.json
+        run: |
+          ORIG=""; [ -f orig.xml ] && ORIG="--orig orig.xml"
+          python build.py prom.xml out --config config.json --state state.json --catmap category_map.json $ORIG
       - name: Sanity check
         run: |
           python - <<'PY'

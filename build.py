@@ -78,6 +78,8 @@ def main():
     ap.add_argument('out')
     ap.add_argument('--config', default='config.json')
     ap.add_argument('--state', default=None, help='state.json: offers published earlier (for lite feed)')
+    ap.add_argument('--orig', default=None, help='full prom YML (shop groups, all offers): used to decide exclusion by shop group')
+    ap.add_argument('--catmap', default='category_map.json', help='{src category id: rozetka rz_id}')
     a = ap.parse_args()
     cfg = json.load(open(a.config, encoding='utf-8'))
     excl_roots = set(cfg['exclude_root_categories'])
@@ -87,18 +89,39 @@ def main():
     max_pics = cfg.get('max_pictures', 15)
 
     cats = load_categories(a.src)
-    excl_ids = {cid for cid, (name, _) in cats.items() if False}
-    def excluded(cid):
-        ch = chain(cats, cid)
-        return not ch or cats[ch[0]][0] in excl_roots
+    try:
+        catmap = {str(k): str(v) for k, v in json.load(open(a.catmap, encoding='utf-8')).items() if v}
+    except FileNotFoundError:
+        catmap = {}
+    # shop groups: from --orig if given (src may carry prom catalog rubrics instead of shop groups)
+    group_of, gcats = {}, cats
+    if a.orig:
+        gcats = load_categories(a.orig)
+        for o in iter_offers(a.orig):
+            group_of[clean(o.get('id'))] = o.findtext('categoryId')
+    def excluded_group(gid):
+        ch = chain(gcats, gid)
+        return bool(ch) and gcats[ch[0]][0] in excl_roots
+
+    def excluded(cid, oid=None):
+        if not chain(cats, cid):
+            return True  # categoryId missing from the category list
+        if a.orig:
+            gid = group_of.get(oid)
+            if gid is None:
+                rep['not_in_orig->by_src_category'] += 1
+                return excluded_group(cid) if cid in gcats else False
+            return excluded_group(gid)
+        return excluded_group(cid)
 
     # pass 1: name counts among kept offers
+    rep = Counter()
     names = Counter()
     for o in iter_offers(a.src):
-        if not excluded(o.findtext('categoryId')):
+        if not excluded(o.findtext('categoryId'), clean(o.get('id'))):
             names[clean(o.findtext('name'))] += 1
 
-    rep = Counter()
+    rep = Counter()  # reset: pass 1 counted too
     used_cats = set()
     tz = timezone(timedelta(hours=2))
     stamp = datetime.now(tz).strftime('%Y-%m-%d %H:%M')
@@ -112,6 +135,10 @@ def main():
     test_max = cfg.get('test_offers', 60)
     test_per_root = cfg.get('test_per_root', 2)
     test_lines, test_cats, test_by_root, test_flags = [], set(), Counter(), Counter()
+    try:  # pinned test set: the same offers stay in test.xml even if categories change
+        test_ids = set(json.load(open(cfg.get('test_ids_file', 'test_ids.json'), encoding='utf-8')))
+    except FileNotFoundError:
+        test_ids = None
 
     import os
     os.makedirs(a.out, exist_ok=True)
@@ -123,7 +150,7 @@ def main():
     for o in iter_offers(a.src):
         rep['src_offers'] += 1
         cid = o.findtext('categoryId')
-        if excluded(cid):
+        if excluded(cid, clean(o.get('id'))):
             rep['excluded_category'] += 1
             continue
         oid = clean(o.get('id'))
@@ -232,8 +259,11 @@ def main():
         full_body.write('\n'.join(lines) + '\n')
         # small test feed: a couple of offers per root category + a few edge cases
         root_name = cats[chain(cats, cid)[0]][0]
-        pick = available and len(test_lines) < test_max and (
-            test_by_root[root_name] < test_per_root or any(test_flags[f] < 2 for f in flags))
+        if test_ids is not None:
+            pick = oid in test_ids
+        else:
+            pick = available and len(test_lines) < test_max and (
+                test_by_root[root_name] < test_per_root or any(test_flags[f] < 2 for f in flags))
         if pick:
             test_lines.append('\n'.join(lines) + '\n')
             test_cats.update(chain(cats, cid))
@@ -268,7 +298,8 @@ def main():
         for cid in sorted(cset, key=lambda x: (len(chain(cats, x)), x)):
             n, p = cats[cid]
             pa = f' parentId="{p}"' if p and p in cset else ''
-            cat_xml.append(f'<category id="{cid}"{pa}>{esc(n)}</category>')
+            rz = f' rz_id="{esc(catmap[cid])}"' if cid in catmap else ''
+            cat_xml.append(f'<category id="{cid}"{pa}{rz}>{esc(n)}</category>')
         return ('<?xml version="1.0" encoding="UTF-8"?>\n'
             f'<yml_catalog date="{stamp}">\n<shop>\n<name>{esc(cfg.get("shop_name", ""))}</name>\n'
             f'<company>{esc(cfg.get("company", ""))}</company>\n<url>{esc(cfg.get("shop_url", ""))}</url>\n'
@@ -291,6 +322,7 @@ def main():
     if a.state:
         json.dump(state_new, open(a.state, 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
     rep['categories'] = len(used_cats)
+    rep['categories_with_rz_id'] = sum(1 for c in used_cats if c in catmap)
     json.dump(dict(rep), open(os.path.join(a.out, 'report.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
     print(json.dumps(dict(rep), ensure_ascii=False, indent=1))
 
