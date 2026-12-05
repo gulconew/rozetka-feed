@@ -118,6 +118,8 @@ def main():
     except FileNotFoundError:
         pass
 
+    name_excl = {str(k): re.compile(v, re.I) for k, v in cfg.get('exclude_name_in_rubric', {}).items()}
+
     def gid_of(oid):
         g = group_of.get(oid)
         if g is None:
@@ -147,7 +149,8 @@ def main():
     rep = Counter()
     names = Counter()
     for o in iter_offers(a.src):
-        if not excluded(o.findtext('categoryId'), clean(o.get('id'))):
+        c0 = o.findtext('categoryId')
+        if not excluded(c0, clean(o.get('id'))) and not (c0 in name_excl and name_excl[c0].search(clean(o.findtext('name')))):
             names[clean(o.findtext('name'))] += 1
 
     rep = Counter()  # reset: pass 1 counted too
@@ -181,6 +184,9 @@ def main():
         cid = o.findtext('categoryId')
         if excluded(cid, clean(o.get('id'))):
             rep['excluded_category'] += 1
+            continue
+        if cid in name_excl and name_excl[cid].search(clean(o.findtext('name'))):
+            rep['excluded_by_name_in_rubric'] += 1
             continue
         oid = clean(o.get('id'))
         if overrides:
