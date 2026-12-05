@@ -94,11 +94,18 @@ def main():
     except FileNotFoundError:
         catmap = {}
     # shop groups: from --orig if given (src may carry prom catalog rubrics instead of shop groups)
-    group_of, gcats = {}, cats
+    group_of, group_by_code, gcats = {}, {}, cats
+    article_of = {}
     if a.orig:
         gcats = load_categories(a.orig)
         for o in iter_offers(a.orig):
-            group_of[clean(o.get('id'))] = o.findtext('categoryId')
+            g = o.findtext('categoryId')
+            group_of[clean(o.get('id'))] = g
+            code = clean(o.findtext('vendorCode'))
+            if code:
+                group_by_code[code] = g
+        for o in iter_offers(a.src):
+            article_of[clean(o.get('id'))] = clean(o.findtext('article') or o.findtext('vendorCode'))
     def excluded_group(gid):
         ch = chain(gcats, gid)
         return bool(ch) and gcats[ch[0]][0] in excl_roots
@@ -108,6 +115,10 @@ def main():
             return True  # categoryId missing from the category list
         if a.orig:
             gid = group_of.get(oid)
+            if gid is None:  # fallback: orig file where offer id was replaced by vendorCode
+                gid = group_of.get(article_of.get(oid)) or group_by_code.get(article_of.get(oid))
+                if gid is not None:
+                    rep['orig_matched_by_article'] += 1
             if gid is None:
                 rep['not_in_orig->by_src_category'] += 1
                 return excluded_group(cid) if cid in gcats else False
