@@ -1,0 +1,15 @@
+{
+  "shop_name": "mbbm.com.ua",
+  "company": "mbbm.com.ua",
+  "shop_url": "https://mbbm.com.ua/",
+  "exclude_root_categories": [
+    "Чехлы для Apple",
+    "Чехлы для смартфонов",
+    "Защитные стекла для смартфонов",
+    "Чехлы и защита экрана для планшетов"
+  ],
+  "vendor_means_china": ["PRC", "China", "Китай"],
+  "vendor_to_no_brand": ["No name", "Noname", "No-name", "NoName", "Без бренда", "Без бренду", "OEM", "Replica", "Копия"],
+  "drop_params": ["Заводской номер", "Заводський номер", "УКТЗЕД", "Summary"],
+  "max_pictures": 15
+}

@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""prom.ua YML -> Rozetka: full.xml (new goods) + lite.xml (price/stock).
+
+Usage: build.py <prom_feed.xml> <out_dir> [--config config.json] [--state state.json]
+"""
+import argparse, json, re, sys, html
+from collections import Counter
+from datetime import datetime, timezone, timedelta
+from urllib.parse import quote, urlsplit, urlunsplit
+from lxml import etree
+
+CTRL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f]')
+URL_RE = re.compile(r'(https?://\S+|www\.\S+|t\.me/\S+)', re.I)
+A_TAG = re.compile(r'<a\b[^>]*>(.*?)</a>', re.I | re.S)
+ID_RE = re.compile(r'^[A-Za-z0-9]+$')
+
+
+def clean(s):
+    return CTRL.sub('', s or '').strip()
+
+
+def esc(s):
+    return html.escape(clean(s), quote=True)
+
+
+def cdata(s):
+    s = clean(s).replace(']]>', ']]]]><![CDATA[>')
+    return f'<![CDATA[{s}]]>'
+
+
+def clean_desc(s):
+    s = A_TAG.sub(r'\1', s or '')
+    s = URL_RE.sub('', s)
+    return s
+
+
+def fix_pic(u):
+    u = clean(u)
+    if u.startswith('http://'):
+        u = 'https://' + u[7:]
+    if not u.startswith('https://'):
+        return None
+    p = urlsplit(u)
+    u = urlunsplit((p.scheme, p.netloc, quote(p.path, safe='/%'), quote(p.query, safe='=&%'), ''))
+    return u if len(u) < 2000 else None
+
+
+def load_categories(path):
+    cats = {}
+    for _, el in etree.iterparse(path, events=('end',), tag='category', huge_tree=True, resolve_entities=False):
+        cats[el.get('id')] = (clean(el.text), el.get('parentId'))
+        el.clear()
+    return cats
+
+
+def chain(cats, cid):
+    out, x, g = [], cid, 0
+    while x in cats and g < 15:
+        out.insert(0, x)
+        x = cats[x][1]
+        g += 1
+    return out
+
+
+def iter_offers(path):
+    for _, el in etree.iterparse(path, events=('end',), tag='offer', huge_tree=True, resolve_entities=False):
+        yield el
+        el.clear()
+        while el.getprevious() is not None:
+            del el.getparent()[0]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('src')
+    ap.add_argument('out')
+    ap.add_argument('--config', default='config.json')
+    ap.add_argument('--state', default=None, help='state.json: offers published earlier (for lite feed)')
+    a = ap.parse_args()
+    cfg = json.load(open(a.config, encoding='utf-8'))
+    excl_roots = set(cfg['exclude_root_categories'])
+    no_brand = {v.lower() for v in cfg['vendor_to_no_brand']}
+    china_brand = {v.lower() for v in cfg['vendor_means_china']}
+    drop_params = {p.lower() for p in cfg['drop_params']}
+    max_pics = cfg.get('max_pictures', 15)
+
+    cats = load_categories(a.src)
+    excl_ids = {cid for cid, (name, _) in cats.items() if False}
+    def excluded(cid):
+        ch = chain(cats, cid)
+        return not ch or cats[ch[0]][0] in excl_roots
+
+    # pass 1: name counts among kept offers
+    names = Counter()
+    for o in iter_offers(a.src):
+        if not excluded(o.findtext('categoryId')):
+            names[clean(o.findtext('name'))] += 1
+
+    rep = Counter()
+    used_cats = set()
+    tz = timezone(timedelta(hours=2))
+    stamp = datetime.now(tz).strftime('%Y-%m-%d %H:%M')
+    state_old = {}
+    if a.state:
+        try:
+            state_old = json.load(open(a.state, encoding='utf-8'))
+        except FileNotFoundError:
+            pass
+    state_new = {}
+
+    import os
+    os.makedirs(a.out, exist_ok=True)
+    full_body = open(os.path.join(a.out, '.full_offers.tmp'), 'w', encoding='utf-8')
+    lite_body = open(os.path.join(a.out, '.lite_offers.tmp'), 'w', encoding='utf-8')
+    issues = open(os.path.join(a.out, 'issues.tsv'), 'w', encoding='utf-8')
+    issues.write('offer_id\tissue\tdetail\n')
+
+    for o in iter_offers(a.src):
+        rep['src_offers'] += 1
+        cid = o.findtext('categoryId')
+        if excluded(cid):
+            rep['excluded_category'] += 1
+            continue
+        oid = clean(o.get('id'))
+        if not ID_RE.match(oid):
+            rep['skip_bad_id'] += 1; issues.write(f'{oid}\tbad_id\t\n'); continue
+        try:
+            price = float(clean(o.findtext('price')).replace(',', '.'))
+        except ValueError:
+            rep['skip_no_price'] += 1; issues.write(f'{oid}\tno_price\t\n'); continue
+        if price <= 0:
+            rep['skip_no_price'] += 1; issues.write(f'{oid}\tzero_price\t\n'); continue
+        try:
+            stock = int(float(clean(o.findtext('stock_quantity') or '0')))
+        except ValueError:
+            stock = 0
+        stock = max(stock, 0)
+        available = clean(o.get('available')).lower() == 'true' and stock > 0
+        if clean(o.get('available')).lower() == 'true' and stock == 0:
+            rep['available_but_zero_stock->false'] += 1
+        old = o.findtext('price_old') or o.findtext('oldprice') or o.findtext('old_price')
+        try:
+            old = float(clean(old).replace(',', '.')) if old else None
+        except ValueError:
+            old = None
+        if old is not None and old <= price:
+            old = None; rep['price_old_dropped'] += 1
+        cur = clean(o.findtext('currencyId')) or 'UAH'
+
+        # params
+        params = []
+        has_country = False
+        for p in o.findall('param'):
+            n, v = clean(p.get('name')), clean(p.text)
+            if not n or not v or n.lower() in drop_params:
+                continue
+            if len(v) > 500:
+                v = v[:500]
+            if n.lower() in ('країна-виробник', 'страна-производитель', 'страна производитель'):
+                has_country = True
+            params.append((n, v))
+
+        vendor = clean(o.findtext('vendor'))
+        vl = vendor.lower()
+        if not vendor:
+            vendor = 'Без бренду'; rep['vendor_empty->no_brand'] += 1
+            if not has_country:
+                issues.write(f'{oid}\tno_brand_no_country\tvendor was empty\n')
+        elif vl in china_brand:
+            vendor = 'Без бренду'; rep['vendor_china->no_brand'] += 1
+            if not has_country:
+                params.append(('Країна-виробник', 'Китай')); has_country = True
+        elif vl in no_brand:
+            vendor = 'Без бренду'; rep['vendor_noname->no_brand'] += 1
+            if not has_country:
+                issues.write(f'{oid}\tno_brand_no_country\tvendor was {vl}\n')
+
+        name = clean(o.findtext('name'))
+        name_ua = clean(o.findtext('name_ua'))
+        article = clean(o.findtext('article') or o.findtext('vendorCode'))
+        if names[name] > 1:
+            suffix = f' ({article or oid})'
+            name = (name[:255 - len(suffix)] + suffix)
+            if name_ua:
+                name_ua = name_ua[:255 - len(suffix)] + suffix
+            rep['name_dedup'] += 1
+        name, name_ua = name[:255], name_ua[:255]
+
+        d_ru, d_ua = o.findtext('description') or '', o.findtext('description_ua') or ''
+        d_ru2, d_ua2 = clean_desc(d_ru), clean_desc(d_ua)
+        if d_ru2 != d_ru or d_ua2 != d_ua:
+            rep['desc_links_removed'] += 1
+        if not clean(d_ru2) and not clean(d_ua2):
+            rep['skip_no_description'] += 1; issues.write(f'{oid}\tno_description\t\n'); continue
+
+        pics = []
+        for p in o.findall('picture'):
+            u = fix_pic(p.text)
+            if u and u not in pics:
+                pics.append(u)
+        pics = pics[:max_pics]
+        if not pics:
+            rep['skip_no_picture'] += 1; issues.write(f'{oid}\tno_picture\t\n'); continue
+
+        url = clean(o.findtext('url'))[:500]
+
+        used_cats.update(chain(cats, cid))
+        av = 'true' if available else 'false'
+        price_s = f'{price:.2f}'.rstrip('0').rstrip('.')
+        lines = [f'<offer id="{oid}" available="{av}">']
+        if url: lines.append(f'<url>{esc(url)}</url>')
+        lines.append(f'<price>{price_s}</price>')
+        if old: lines.append(f'<price_old>{old:.2f}'.rstrip('0').rstrip('.') + '</price_old>')
+        lines += [f'<currencyId>{esc(cur)}</currencyId>', f'<categoryId>{esc(cid)}</categoryId>']
+        lines += [f'<picture>{esc(u)}</picture>' for u in pics]
+        lines.append(f'<vendor>{esc(vendor)}</vendor>')
+        if article: lines.append(f'<article>{esc(article)}</article>')
+        lines.append(f'<stock_quantity>{stock}</stock_quantity>')
+        lines.append(f'<name>{esc(name)}</name>')
+        if name_ua: lines.append(f'<name_ua>{esc(name_ua)}</name_ua>')
+        lines.append(f'<description>{cdata(d_ru2 or d_ua2)}</description>')
+        if clean(d_ua2): lines.append(f'<description_ua>{cdata(d_ua2)}</description_ua>')
+        lines += [f'<param name="{esc(n)}">{esc(v)}</param>' for n, v in params]
+        lines.append('</offer>')
+        full_body.write('\n'.join(lines) + '\n')
+
+        lite = [f'<offer id="{oid}" available="{av}">', f'<price>{price_s}</price>']
+        if old: lite.append(f'<price_old>{old:.2f}'.rstrip('0').rstrip('.') + '</price_old>')
+        lite += [f'<currencyId>{esc(cur)}</currencyId>', f'<categoryId>{esc(cid)}</categoryId>',
+                 f'<stock_quantity>{stock}</stock_quantity>', '</offer>']
+        lite_body.write(''.join(lite) + '\n')
+        state_new[oid] = {'price': price_s, 'currencyId': cur, 'categoryId': cid}
+        rep['kept'] += 1
+        rep['kept_available'] += available
+
+    # offers that disappeared from prom since last run -> out of stock in lite feed
+    for oid, s in state_old.items():
+        if oid in state_new:
+            continue
+        cid = s['categoryId']
+        if cid in cats:
+            used_cats.update(chain(cats, cid))
+        lite_body.write(f'<offer id="{oid}" available="false"><price>{s["price"]}</price><currencyId>{s["currencyId"]}</currencyId><categoryId>{cid}</categoryId><stock_quantity>0</stock_quantity></offer>\n')
+        state_new[oid] = s  # keep remembering it
+        rep['lite_gone_marked_out_of_stock'] += 1
+
+    full_body.close(); lite_body.close(); issues.close()
+
+    cat_xml = []
+    for cid in sorted(used_cats, key=lambda x: (len(chain(cats, x)), x)):
+        n, p = cats[cid]
+        pa = f' parentId="{p}"' if p and p in used_cats else ''
+        cat_xml.append(f'<category id="{cid}"{pa}>{esc(n)}</category>')
+    head = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+            f'<yml_catalog date="{stamp}">\n<shop>\n<name>{esc(cfg.get("shop_name", ""))}</name>\n'
+            f'<company>{esc(cfg.get("company", ""))}</company>\n<url>{esc(cfg.get("shop_url", ""))}</url>\n'
+            '<currencies><currency id="UAH" rate="1"/></currencies>\n<categories>\n' + '\n'.join(cat_xml) +
+            '\n</categories>\n<offers>\n')
+    tail = '</offers>\n</shop>\n</yml_catalog>\n'
+    for kind in ('full', 'lite'):
+        tmp = os.path.join(a.out, f'.{kind}_offers.tmp')
+        with open(os.path.join(a.out, f'{kind}.xml'), 'w', encoding='utf-8') as w, open(tmp, encoding='utf-8') as r:
+            w.write(head)
+            for chunk in iter(lambda: r.read(1 << 20), ''):
+                w.write(chunk)
+            w.write(tail)
+        os.remove(tmp)
+    if a.state:
+        json.dump(state_new, open(a.state, 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
+    rep['categories'] = len(used_cats)
+    json.dump(dict(rep), open(os.path.join(a.out, 'report.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
+    print(json.dumps(dict(rep), ensure_ascii=False, indent=1))
+
+
+if __name__ == '__main__':
+    main()

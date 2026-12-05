@@ -1,0 +1,27 @@
+# rozetka-feed
+
+Собирает из YML-экспорта prom.ua два фида для Rozetka. Чехлы и защитные стёкла исключены (см. `config.json`).
+
+- `full.xml` — полный фид для создания товаров (название, описание, фото, характеристики).
+- `lite.xml` — цена, наличие и остаток. Товары, которые пропали из prom, остаются в нём с `available="false"` и `stock_quantity=0`, потому что Rozetka сама не снимает их с продажи.
+
+Ссылки (после первого запуска):
+- https://github.com/OWNER/rozetka-feed/releases/download/feeds/full.xml
+- https://github.com/OWNER/rozetka-feed/releases/download/feeds/lite.xml
+
+Отчёты `report.json` и `issues.tsv` лежат там же.
+
+## Настройка
+1. Settings → Secrets → Actions → `PROM_FEED_URL` = ссылка экспорта prom (с hash).
+2. Actions → build-feeds → Run workflow.
+
+## Правила преобразования
+- Бренд пустой / PRC / China / noname → «Без бренду». Для PRC/China добавляется «Країна-виробник: Китай».
+- `available` = true только при `stock_quantity` > 0.
+- Повторяющиеся названия получают суффикс `(артикул)`.
+- Ссылки удаляются из описаний, теги `<a>` разворачиваются.
+- Параметры `Заводской номер`, `УКТЗЕД`, `Summary` и пустые параметры удаляются.
+- `price_old` удаляется, если она не больше `price`.
+- Товары без описания или без фото пропускаются, см. `issues.tsv`.
+
+Локально: `python build.py prom.xml out --config config.json --state state.json`

@@ -1,0 +1,50 @@
+name: build-feeds
+on:
+  schedule:
+    - cron: '17 */2 * * *'   # каждые 2 часа (UTC); полный фид prom ~500 МБ, чаще не дёргаем
+  workflow_dispatch: {}
+permissions:
+  contents: write
+concurrency:
+  group: build-feeds
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install lxml==6.*
+      - name: Download prom feed (1 request)
+        env:
+          PROM_FEED_URL: ${{ secrets.PROM_FEED_URL }}
+        run: |
+          curl -fsS --retry 2 --retry-delay 60 --max-time 1500 --compressed \
+            -A "rozetka-feed-builder/1.0" -o prom.xml "$PROM_FEED_URL"
+          ls -la prom.xml
+          tail -c 200 prom.xml | grep -q '</yml_catalog>'
+      - name: Restore state
+        run: |
+          gh release download feeds -p state.json -D . || echo '{}' > state.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Build
+        run: python build.py prom.xml out --config config.json --state state.json
+      - name: Sanity check
+        run: |
+          python - <<'PY'
+          import json,sys
+          r=json.load(open('out/report.json'))
+          print(r)
+          if r.get('kept',0) < 1000: sys.exit('too few offers, refusing to publish')
+          PY
+      - name: Publish to release "feeds"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view feeds >/dev/null 2>&1 || gh release create feeds --title "Rozetka feeds" --notes "Автообновляемые фиды. full.xml - полный, lite.xml - цены/наличие."
+          cp state.json out/state.json
+          gh release upload feeds out/full.xml out/lite.xml out/report.json out/issues.tsv out/state.json --clobber
