@@ -12,6 +12,7 @@ from lxml import etree
 CTRL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f]')
 URL_RE = re.compile(r'(https?://\S+|www\.\S+|t\.me/\S+)', re.I)
 A_TAG = re.compile(r'<a\b[^>]*>(.*?)</a>', re.I | re.S)
+STYLE_TAG = re.compile(r'<(style|script)\b[^>]*>.*?</\1\s*>', re.I | re.S)
 ID_RE = re.compile(r'^[A-Za-z0-9]+$')
 
 
@@ -29,7 +30,8 @@ def cdata(s):
 
 
 def clean_desc(s):
-    s = A_TAG.sub(r'\1', s or '')
+    s = STYLE_TAG.sub('', s or '')
+    s = A_TAG.sub(r'\1', s)
     s = URL_RE.sub('', s)
     return s
 
@@ -191,6 +193,7 @@ def main():
         name, name_ua = name[:255], name_ua[:255]
 
         d_ru, d_ua = o.findtext('description') or '', o.findtext('description_ua') or ''
+        d_ru, d_ua = STYLE_TAG.sub('', d_ru), STYLE_TAG.sub('', d_ua)
         d_ru2, d_ua2 = clean_desc(d_ru), clean_desc(d_ua)
         if d_ru2 != d_ru or d_ua2 != d_ua:
             rep['desc_links_removed'] += 1; flags.append('links')
