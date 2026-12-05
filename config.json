@@ -11,5 +11,7 @@
   "vendor_means_china": ["PRC", "China", "Китай"],
   "vendor_to_no_brand": ["No name", "Noname", "No-name", "NoName", "Без бренда", "Без бренду", "OEM", "Replica", "Копия"],
   "drop_params": ["Заводской номер", "Заводський номер", "УКТЗЕД", "Summary"],
-  "max_pictures": 15
+  "max_pictures": 15,
+  "test_offers": 60,
+  "test_per_root": 1
 }

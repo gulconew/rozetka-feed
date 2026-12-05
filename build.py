@@ -107,6 +107,9 @@ def main():
         except FileNotFoundError:
             pass
     state_new = {}
+    test_max = cfg.get('test_offers', 60)
+    test_per_root = cfg.get('test_per_root', 2)
+    test_lines, test_cats, test_by_root, test_flags = [], set(), Counter(), Counter()
 
     import os
     os.makedirs(a.out, exist_ok=True)
@@ -160,14 +163,15 @@ def main():
                 has_country = True
             params.append((n, v))
 
+        flags = []
         vendor = clean(o.findtext('vendor'))
         vl = vendor.lower()
         if not vendor:
-            vendor = 'Без бренду'; rep['vendor_empty->no_brand'] += 1
+            vendor = 'Без бренду'; rep['vendor_empty->no_brand'] += 1; flags.append('empty_vendor')
             if not has_country:
                 issues.write(f'{oid}\tno_brand_no_country\tvendor was empty\n')
         elif vl in china_brand:
-            vendor = 'Без бренду'; rep['vendor_china->no_brand'] += 1
+            vendor = 'Без бренду'; rep['vendor_china->no_brand'] += 1; flags.append('china')
             if not has_country:
                 params.append(('Країна-виробник', 'Китай')); has_country = True
         elif vl in no_brand:
@@ -183,13 +187,13 @@ def main():
             name = (name[:255 - len(suffix)] + suffix)
             if name_ua:
                 name_ua = name_ua[:255 - len(suffix)] + suffix
-            rep['name_dedup'] += 1
+            rep['name_dedup'] += 1; flags.append('dedup')
         name, name_ua = name[:255], name_ua[:255]
 
         d_ru, d_ua = o.findtext('description') or '', o.findtext('description_ua') or ''
         d_ru2, d_ua2 = clean_desc(d_ru), clean_desc(d_ua)
         if d_ru2 != d_ru or d_ua2 != d_ua:
-            rep['desc_links_removed'] += 1
+            rep['desc_links_removed'] += 1; flags.append('links')
         if not clean(d_ru2) and not clean(d_ua2):
             rep['skip_no_description'] += 1; issues.write(f'{oid}\tno_description\t\n'); continue
 
@@ -223,6 +227,16 @@ def main():
         lines += [f'<param name="{esc(n)}">{esc(v)}</param>' for n, v in params]
         lines.append('</offer>')
         full_body.write('\n'.join(lines) + '\n')
+        # small test feed: a couple of offers per root category + a few edge cases
+        root_name = cats[chain(cats, cid)[0]][0]
+        pick = available and len(test_lines) < test_max and (
+            test_by_root[root_name] < test_per_root or any(test_flags[f] < 2 for f in flags))
+        if pick:
+            test_lines.append('\n'.join(lines) + '\n')
+            test_cats.update(chain(cats, cid))
+            test_by_root[root_name] += 1
+            for f in flags:
+                test_flags[f] += 1
 
         lite = [f'<offer id="{oid}" available="{av}">', f'<price>{price_s}</price>']
         if old: lite.append(f'<price_old>{old:.2f}'.rstrip('0').rstrip('.') + '</price_old>')
@@ -246,16 +260,18 @@ def main():
 
     full_body.close(); lite_body.close(); issues.close()
 
-    cat_xml = []
-    for cid in sorted(used_cats, key=lambda x: (len(chain(cats, x)), x)):
-        n, p = cats[cid]
-        pa = f' parentId="{p}"' if p and p in used_cats else ''
-        cat_xml.append(f'<category id="{cid}"{pa}>{esc(n)}</category>')
-    head = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+    def head_for(cset):
+        cat_xml = []
+        for cid in sorted(cset, key=lambda x: (len(chain(cats, x)), x)):
+            n, p = cats[cid]
+            pa = f' parentId="{p}"' if p and p in cset else ''
+            cat_xml.append(f'<category id="{cid}"{pa}>{esc(n)}</category>')
+        return ('<?xml version="1.0" encoding="UTF-8"?>\n'
             f'<yml_catalog date="{stamp}">\n<shop>\n<name>{esc(cfg.get("shop_name", ""))}</name>\n'
             f'<company>{esc(cfg.get("company", ""))}</company>\n<url>{esc(cfg.get("shop_url", ""))}</url>\n'
             '<currencies><currency id="UAH" rate="1"/></currencies>\n<categories>\n' + '\n'.join(cat_xml) +
             '\n</categories>\n<offers>\n')
+    head = head_for(used_cats)
     tail = '</offers>\n</shop>\n</yml_catalog>\n'
     for kind in ('full', 'lite'):
         tmp = os.path.join(a.out, f'.{kind}_offers.tmp')
@@ -265,6 +281,10 @@ def main():
                 w.write(chunk)
             w.write(tail)
         os.remove(tmp)
+    with open(os.path.join(a.out, 'test.xml'), 'w', encoding='utf-8') as w:
+        w.write(head_for(test_cats) + ''.join(test_lines) + tail)
+    rep['test_offers'] = len(test_lines)
+    rep['test_roots'] = len(test_by_root)
     if a.state:
         json.dump(state_new, open(a.state, 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
     rep['categories'] = len(used_cats)

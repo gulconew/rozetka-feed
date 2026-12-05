@@ -47,4 +47,4 @@ jobs:
         run: |
           gh release view feeds >/dev/null 2>&1 || gh release create feeds --title "Rozetka feeds" --notes "Автообновляемые фиды. full.xml - полный, lite.xml - цены/наличие."
           cp state.json out/state.json
-          gh release upload feeds out/full.xml out/lite.xml out/report.json out/issues.tsv out/state.json --clobber
+          gh release upload feeds out/full.xml out/lite.xml out/test.xml out/report.json out/issues.tsv out/state.json --clobber
