@@ -119,6 +119,9 @@ def main():
         pass
 
     name_excl = {str(k): re.compile(v, re.I) for k, v in cfg.get('exclude_name_in_rubric', {}).items()}
+    try: name_rules = {str(k): [(re.compile(r, re.I), str(rz), lbl) for r, rz, lbl in v]
+                       for k, v in json.load(open('name_rules.json', encoding='utf-8')).items()}
+    except FileNotFoundError: name_rules = {}
 
     def gid_of(oid):
         g = group_of.get(oid)
@@ -258,6 +261,13 @@ def main():
                 name_ua = name_ua[:255 - len(suffix)] + suffix
             rep['name_dedup'] += 1; flags.append('dedup')
         name, name_ua = name[:255], name_ua[:255]
+        for rx, rz, lbl in name_rules.get(cid, ()):
+            if rx.search(name) or rx.search(name_ua):
+                vid = f'{cid}0{rz}'  # numeric id: Rozetka expects digits
+                if vid not in cats:
+                    cats[vid] = (f'{cats[cid][0]} / {lbl}', cats[cid][1]); catmap[vid] = rz
+                cid = vid; rep['category_by_name_rule'] += 1
+                break
 
         d_ru, d_ua = o.findtext('description') or '', o.findtext('description_ua') or ''
         d_ru, d_ua = STYLE_TAG.sub('', d_ru), STYLE_TAG.sub('', d_ua)
