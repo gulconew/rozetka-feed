@@ -315,7 +315,7 @@ def main():
         # small test feed: a couple of offers per root category + a few edge cases
         root_name = cats[chain(cats, cid)[0]][0]
         if test_ids is not None:
-            pick = oid in test_ids
+            pick = oid in test_ids or oid in test2_ids  # one price-list per shop: batch 2 rides in test.xml too
         else:
             pick = available and len(test_lines) < test_max and (
                 test_by_root[root_name] < test_per_root or any(test_flags[f] < 2 for f in flags))
