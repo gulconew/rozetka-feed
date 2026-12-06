@@ -119,6 +119,8 @@ def main():
         pass
 
     name_excl = {str(k): re.compile(v, re.I) for k, v in cfg.get('exclude_name_in_rubric', {}).items()}
+    gx = re.compile(cfg['exclude_name_global'], re.I) if cfg.get('exclude_name_global') else None
+    gxg = re.compile(cfg['exclude_name_global_guard'], re.I) if cfg.get('exclude_name_global_guard') else None
     rescue = [(re.compile(k, re.I), re.compile(g, re.I) if g else None) for k, g in cfg.get('rescue_name_in_excluded', [])]
     try: name_rules = {str(k): [(re.compile(r, re.I), str(rz), lbl) for r, rz, lbl in v]
                        for k, v in json.load(open('name_rules.json', encoding='utf-8')).items()}
@@ -155,7 +157,7 @@ def main():
     for o in iter_offers(a.src):
         c0 = o.findtext('categoryId')
         n0 = clean(o.findtext('name'))
-        if (not excluded(c0, clean(o.get('id'))) or any(k.search(n0) and not (g and g.search(n0)) for k, g in rescue)) and not (c0 in name_excl and name_excl[c0].search(n0)):
+        if (not excluded(c0, clean(o.get('id'))) or any(k.search(n0) and not (g and g.search(n0)) for k, g in rescue)) and not (c0 in name_excl and name_excl[c0].search(n0)) and not (gx and gx.search(n0) and not (gxg and gxg.search(n0))):
             names[clean(o.findtext('name'))] += 1
 
     rep = Counter()  # reset: pass 1 counted too
@@ -209,6 +211,10 @@ def main():
                 if susp_re.search(nm):
                     review.write(f"{clean(o.get('id'))}\texcluded_category_suspicious\t{cid}\t{nm}\n")
                 continue
+        if gx and gx.search(clean(o.findtext('name'))) and not (gxg and gxg.search(clean(o.findtext('name')))):
+            rep['excluded_by_name_global'] += 1
+            review.write(f"{clean(o.get('id'))}\texcluded_by_name_global\t{cid}\t{clean(o.findtext('name'))}\n")
+            continue
         if cid in name_excl:
             nm = clean(o.findtext('name'))
             if name_excl[cid].search(nm):
