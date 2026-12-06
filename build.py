@@ -119,6 +119,7 @@ def main():
         pass
 
     name_excl = {str(k): re.compile(v, re.I) for k, v in cfg.get('exclude_name_in_rubric', {}).items()}
+    rescue = [(re.compile(k, re.I), re.compile(g, re.I) if g else None) for k, g in cfg.get('rescue_name_in_excluded', [])]
     try: name_rules = {str(k): [(re.compile(r, re.I), str(rz), lbl) for r, rz, lbl in v]
                        for k, v in json.load(open('name_rules.json', encoding='utf-8')).items()}
     except FileNotFoundError: name_rules = {}
@@ -153,7 +154,8 @@ def main():
     names = Counter()
     for o in iter_offers(a.src):
         c0 = o.findtext('categoryId')
-        if not excluded(c0, clean(o.get('id'))) and not (c0 in name_excl and name_excl[c0].search(clean(o.findtext('name')))):
+        n0 = clean(o.findtext('name'))
+        if (not excluded(c0, clean(o.get('id'))) or any(k.search(n0) and not (g and g.search(n0)) for k, g in rescue)) and not (c0 in name_excl and name_excl[c0].search(n0)):
             names[clean(o.findtext('name'))] += 1
 
     rep = Counter()  # reset: pass 1 counted too
@@ -198,11 +200,15 @@ def main():
         rep['src_offers'] += 1
         cid = o.findtext('categoryId')
         if excluded(cid, clean(o.get('id'))):
-            rep['excluded_category'] += 1
             nm = clean(o.findtext('name'))
-            if susp_re.search(nm):
-                review.write(f"{clean(o.get('id'))}\texcluded_category_suspicious\t{cid}\t{nm}\n")
-            continue
+            if any(k.search(nm) and not (g and g.search(nm)) for k, g in rescue):
+                rep['rescued_from_excluded_by_name'] += 1
+                review.write(f"{clean(o.get('id'))}\trescued_from_excluded\t{cid}\t{nm}\n")
+            else:
+                rep['excluded_category'] += 1
+                if susp_re.search(nm):
+                    review.write(f"{clean(o.get('id'))}\texcluded_category_suspicious\t{cid}\t{nm}\n")
+                continue
         if cid in name_excl:
             nm = clean(o.findtext('name'))
             if name_excl[cid].search(nm):
