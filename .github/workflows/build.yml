@@ -40,7 +40,8 @@ jobs:
           fi
       - name: Restore state
         run: |
-          gh release download feeds -p state.json -D . || echo '{}' > state.json
+          if gh release view feeds >/dev/null 2>&1; then gh release download feeds -p state.json -D . ; else echo "{}" > state.json; fi
+          python -c "import json;n=len(json.load(open('state.json')));print('state entries',n)"
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Build
@@ -61,4 +62,4 @@ jobs:
         run: |
           gh release view feeds >/dev/null 2>&1 || gh release create feeds --title "Rozetka feeds" --notes "Автообновляемые фиды. full.xml - полный, lite.xml - цены/наличие."
           cp state.json out/state.json
-          gh release upload feeds out/full.xml out/lite.xml out/test.xml out/test2.xml out/report.json out/issues.tsv out/state.json --clobber
+          gh release upload feeds out/full.xml out/lite.xml out/test.xml out/test2.xml out/report.json out/issues.tsv out/exclusion_review.tsv out/state.json --clobber

@@ -186,16 +186,32 @@ def main():
     lite_body = open(os.path.join(a.out, '.lite_offers.tmp'), 'w', encoding='utf-8')
     issues = open(os.path.join(a.out, 'issues.tsv'), 'w', encoding='utf-8')
     issues.write('offer_id\tissue\tdetail\n')
+    # review of exclusion by name: what was cut / kept in those rubrics + possible leaks elsewhere
+    review = open(os.path.join(a.out, 'exclusion_review.tsv'), 'w', encoding='utf-8')
+    review.write('offer_id\tdecision\tprom_rubric\tname\n')
+    leak_re = re.compile(cfg.get('leak_check_regex', r'чохол|чехол|захисне скло|защитное стекло|бампер|накладка|book.?case|плівка захисна'), re.I)
+    susp_re = re.compile(cfg.get('suspicious_excluded_regex', r'навушник|наушник|airpods|buds|годинник|часы|watch|ноутбук|macbook|ipad pencil|стилус|автомоб|тримач|держател|кабел|зарядн|powerbank|павербанк'), re.I)
+    stop_rz = {str(x) for x in cfg.get('stop_rz_ids', [])}
+    excl_stop = bool(cfg.get('exclude_stop_categories', False))
 
     for o in iter_offers(a.src):
         rep['src_offers'] += 1
         cid = o.findtext('categoryId')
         if excluded(cid, clean(o.get('id'))):
             rep['excluded_category'] += 1
+            nm = clean(o.findtext('name'))
+            if susp_re.search(nm):
+                review.write(f"{clean(o.get('id'))}\texcluded_category_suspicious\t{cid}\t{nm}\n")
             continue
-        if cid in name_excl and name_excl[cid].search(clean(o.findtext('name'))):
-            rep['excluded_by_name_in_rubric'] += 1
-            continue
+        if cid in name_excl:
+            nm = clean(o.findtext('name'))
+            if name_excl[cid].search(nm):
+                rep['excluded_by_name_in_rubric'] += 1
+                review.write(f"{clean(o.get('id'))}\texcluded_by_name\t{cid}\t{nm}\n")
+                continue
+            review.write(f"{clean(o.get('id'))}\tkept_in_rubric\t{cid}\t{nm}\n")
+        elif leak_re.search(clean(o.findtext('name'))):
+            review.write(f"{clean(o.get('id'))}\tkept_name_looks_like_case\t{cid}\t{clean(o.findtext('name'))}\n")
         oid = clean(o.get('id'))
         if overrides:
             new = overrides.get(f'{gid_of(oid)}|{cid}')
@@ -273,6 +289,11 @@ def main():
                     cats[vid] = (f'{cats[cid][0]} / {lbl}', cats[cid][1]); catmap[vid] = rz
                 cid = vid; rep['category_by_name_rule'] += 1
                 break
+        if stop_rz and catmap.get(cid) in stop_rz:
+            rep['in_stop_category'] += 1
+            issues.write(f'{oid}\tstop_category\t{catmap.get(cid)}\n')
+            if excl_stop:
+                rep['excluded_stop_category'] += 1; continue
 
         d_ru, d_ua = o.findtext('description') or '', o.findtext('description_ua') or ''
         d_ru, d_ua = STYLE_TAG.sub('', d_ru), STYLE_TAG.sub('', d_ua)
@@ -348,7 +369,7 @@ def main():
         state_new[oid] = s  # keep remembering it
         rep['lite_gone_marked_out_of_stock'] += 1
 
-    full_body.close(); lite_body.close(); issues.close()
+    full_body.close(); lite_body.close(); issues.close(); review.close()
 
     def head_for(cset):
         cat_xml = []
