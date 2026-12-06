@@ -174,6 +174,11 @@ def main():
         test_ids = set(json.load(open(cfg.get('test_ids_file', 'test_ids.json'), encoding='utf-8')))
     except FileNotFoundError:
         test_ids = None
+    try:  # second pinned test set -> test2.xml
+        test2_ids = set(json.load(open('test2_ids.json', encoding='utf-8')))
+    except FileNotFoundError:
+        test2_ids = set()
+    test2_lines, test2_cats = [], set()
 
     import os
     os.makedirs(a.out, exist_ok=True)
@@ -314,6 +319,8 @@ def main():
         else:
             pick = available and len(test_lines) < test_max and (
                 test_by_root[root_name] < test_per_root or any(test_flags[f] < 2 for f in flags))
+        if oid in test2_ids:
+            test2_lines.append('\n'.join(lines) + '\n'); test2_cats.update(chain(cats, cid))
         if pick:
             test_lines.append('\n'.join(lines) + '\n')
             test_cats.update(chain(cats, cid))
@@ -367,6 +374,9 @@ def main():
         os.remove(tmp)
     with open(os.path.join(a.out, 'test.xml'), 'w', encoding='utf-8') as w:
         w.write(head_for(test_cats) + ''.join(test_lines) + tail)
+    with open(os.path.join(a.out, 'test2.xml'), 'w', encoding='utf-8') as w:
+        w.write(head_for(test2_cats) + ''.join(test2_lines) + tail)
+    rep['test2_offers'] = len(test2_lines)
     rep['test_offers'] = len(test_lines)
     rep['test_roots'] = len(test_by_root)
     if a.state:
