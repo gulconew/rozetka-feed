@@ -121,6 +121,8 @@ def main():
     name_excl = {str(k): re.compile(v, re.I) for k, v in cfg.get('exclude_name_in_rubric', {}).items()}
     gx = re.compile(cfg['exclude_name_global'], re.I) if cfg.get('exclude_name_global') else None
     gxg = re.compile(cfg['exclude_name_global_guard'], re.I) if cfg.get('exclude_name_global_guard') else None
+    meas = cfg.get('measured_goods', {})
+    meas_re = re.compile(meas['regex'], re.I) if meas.get('regex') else None
     rescue = [(re.compile(k, re.I), re.compile(g, re.I) if g else None) for k, g in cfg.get('rescue_name_in_excluded', [])]
     try: name_rules = {str(k): [(re.compile(r, re.I), str(rz), lbl) for r, rz, lbl in v]
                        for k, v in json.load(open('name_rules.json', encoding='utf-8')).items()}
@@ -293,6 +295,18 @@ def main():
             if name_ua:
                 name_ua = name_ua[:255 - len(suffix)] + suffix
             rep['name_dedup'] += 1; flags.append('dedup')
+        if meas_re and (meas_re.search(name) or meas_re.search(name_ua)):
+            # measured goods (price per metre etc.): Rozetka wants the sold quantity stated explicitly
+            unit = meas.get('unit_label', '1 м')
+            def fix(t):
+                t = meas_re.sub('', t)
+                t = re.sub(r'\(\s*\)', ' ', t); t = re.sub(r'[\s_]+\)', ')', t); t = re.sub(r'\(\s+', '(', t)
+                t = re.sub(r'\s+,', ',', t); t = re.sub(r',\s*,', ',', t); t = re.sub(r'\s{2,}', ' ', t).strip(' ,')
+                return f"{t}, {unit}" if t else t
+            name, name_ua = fix(name), fix(name_ua)
+            dropn = {x.lower() for x in meas.get('drop_params', [])}
+            params = [(n, v) for n, v in params if n.lower() not in dropn] + [(meas.get('length_param', 'Довжина'), unit)]
+            rep['measured_goods_fixed'] += 1; issues.write(f'{oid}\tmeasured_goods\tsold per {unit}\n')
         name, name_ua = name[:255], name_ua[:255]
         for rx, rz, lbl in name_rules.get(cid, ()):
             if rx.search(name) or rx.search(name_ua):
