@@ -235,6 +235,12 @@ def charger_fields(name, name_ua, params):
 EXTRACTORS = {'146341': charger_fields}
 
 
+def _junk(n, v):
+    """Мусор из prom: служебная «Категория», протокол вместо силы тока («Выходной ток: QC 3.0 + PD»).
+    Второе Rozetka привязывает по имени к полю «Вихідний струм»."""
+    return n == 'Категория' or (n in SOURCES[AMP] and re.search(r'\b(QC|PD)|не заявлено', v, re.I) is not None)
+
+
 class Mapper:
     def __init__(self, rz_ids):
         self.ref = {}
@@ -256,4 +262,4 @@ class Mapper:
             if values:
                 mapped.append((field, ', '.join(values), ref[field]['id'], ', '.join(str(ids[v]) for v in values)))
                 used.update(SOURCES[field], [field])
-        return mapped, [(n, v) for n, v in params if n not in used]
+        return mapped, [(n, v) for n, v in params if n not in used and not _junk(n, v)]
