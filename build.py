@@ -9,6 +9,8 @@ from datetime import datetime, timezone, timedelta
 from urllib.parse import quote, urlsplit, urlunsplit
 from lxml import etree
 
+from rz_params import Mapper
+
 CTRL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f]')
 URL_RE = re.compile(r'(https?://\S+|www\.\S+|t\.me/\S+)', re.I)
 A_TAG = re.compile(r'<a\b[^>]*>(.*?)</a>', re.I | re.S)
@@ -89,6 +91,7 @@ def main():
     china_brand = {v.lower() for v in cfg['vendor_means_china']}
     drop_params = {p.lower() for p in cfg['drop_params']}
     max_pics = cfg.get('max_pictures', 15)
+    mapper = Mapper(cfg.get('map_params_rz_ids', []))
 
     cats = load_categories(a.src)
     try:
@@ -338,6 +341,11 @@ def main():
         if not pics:
             rep['skip_no_picture'] += 1; issues.write(f'{oid}\tno_picture\t\n'); continue
 
+        mapped = []
+        if catmap.get(cid) in mapper:  # characteristics -> Rozetka reference fields
+            mapped, params = mapper.apply(catmap[cid], name, name_ua, params)
+            rep['params_mapped_offers'] += bool(mapped); rep['params_mapped_fields'] += len(mapped)
+
         url = clean(o.findtext('url'))[:500]
 
         used_cats.update(chain(cats, cid))
@@ -356,6 +364,7 @@ def main():
         if name_ua: lines.append(f'<name_ua>{esc(name_ua)}</name_ua>')
         lines.append(f'<description>{cdata(d_ru2 or d_ua2)}</description>')
         if clean(d_ua2): lines.append(f'<description_ua>{cdata(d_ua2)}</description_ua>')
+        lines += [f'<param name="{esc(n)}" paramid="{pid}" valueid="{vid}">{esc(v)}</param>' for n, v, pid, vid in mapped]
         lines += [f'<param name="{esc(n)}">{esc(v)}</param>' for n, v in params]
         lines.append('</offer>')
         full_body.write('\n'.join(lines) + '\n')
