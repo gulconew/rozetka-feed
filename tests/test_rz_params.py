@@ -96,3 +96,9 @@ def test_cable_part_and_pipe_spec(name, want):
 def test_usb_a_count_skipped_when_type_c_is_listed_separately():
     f, _ = fields('Адаптер NZ9 95W', [('USB для зарядки', '1USB'), ('Доп. разъёмы', 'Type-c')])
     assert 'Кількість USB-портів' not in f
+
+
+def test_junk_params_dropped():
+    _, rest = Mapper(['146341']).apply('146341', 'СЗУ Hoco C72Q 18W (1USB-A)', '', [
+        ('Категория', 'Техничка'), ('Выходной ток', 'QC 3.0 + PD'), ('Выходной ток', 'от 3А'), ('Вес', '33 г')])
+    assert rest == [('Выходной ток', 'от 3А'), ('Вес', '33 г')]
