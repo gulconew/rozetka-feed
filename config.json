@@ -33,6 +33,10 @@
  "max_pictures": 15,
  "test_offers": 60,
  "test_per_root": 1,
+ "test_rz_ids": [
+  "146341"
+ ],
+ "_test_rz_comment": "Категории Rozetka, которые целиком идут в подключённый test.xml (только товары с сопоставленными характеристиками). Добавлять по группам.",
  "exclude_name_in_rubric": {
   "380230": "чехол|чохол|(сумка|pouch).{0,30}iphone"
  },

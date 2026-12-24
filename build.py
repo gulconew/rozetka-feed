@@ -178,6 +178,7 @@ def main():
     state_new = {}
     test_max = cfg.get('test_offers', 60)
     test_per_root = cfg.get('test_per_root', 2)
+    test_rz_ids = set(map(str, cfg.get('test_rz_ids', [])))  # whole Rozetka categories in test.xml
     test_lines, test_cats, test_by_root, test_flags = [], set(), Counter(), Counter()
     try:  # pinned test set: the same offers stay in test.xml even if categories change
         test_ids = set(json.load(open(cfg.get('test_ids_file', 'test_ids.json'), encoding='utf-8')))
@@ -375,6 +376,8 @@ def main():
         else:
             pick = available and len(test_lines) < test_max and (
                 test_by_root[root_name] < test_per_root or any(test_flags[f] < 2 for f in flags))
+        if mapped and catmap.get(cid) in test_rz_ids:
+            pick = True
         if oid in test2_ids:
             test2_lines.append('\n'.join(lines) + '\n'); test2_cats.update(chain(cats, cid))
         if pick:
