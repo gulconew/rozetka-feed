@@ -2,12 +2,14 @@
 
 Значение попадает в фид, только если оно есть в справочнике rz_reference/<rz_id>.json.
 Чего нет ни в характеристиках prom, ни в названии, остаётся пустым.
-Сейчас поддержана одна категория: 146341 «Зарядні пристрої».
+Категории: 146341 «Зарядні пристрої» (правила здесь), 80073 «Кабелі та адаптери» (rz_cables.py).
 """
 import json
 import os
 import re
 from collections import defaultdict
+
+import rz_cables
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -232,13 +234,17 @@ def charger_fields(name, name_ua, params):
     return out
 
 
-EXTRACTORS = {'146341': charger_fields}
-
-
 def _junk(n, v):
     """Мусор из prom: служебная «Категория», протокол вместо силы тока («Выходной ток: QC 3.0 + PD»).
     Второе Rozetka привязывает по имени к полю «Вихідний струм»."""
     return n == 'Категория' or (n in SOURCES[AMP] and re.search(r'\b(QC|PD)|не заявлено', v, re.I) is not None)
+
+
+# категория Rozetka -> (правила, источники полей, что из остатка prom выбросить)
+EXTRACTORS = {
+    '146341': (charger_fields, SOURCES, _junk),
+    '80073': (rz_cables.cable_fields, rz_cables.SOURCES, rz_cables.junk),
+}
 
 
 class Mapper:
@@ -256,10 +262,13 @@ class Mapper:
     def apply(self, rz, name, name_ua, params):
         """-> (поля Rozetka [(имя, значение, paramid, valueid)], оставшиеся характеристики prom)."""
         ref, mapped, used = self.ref[rz], [], set()
-        for field, values in EXTRACTORS[rz](name, name_ua, params).items():
+        extract, sources, junk = EXTRACTORS[rz]
+        for field, values in extract(name, name_ua, params).items():
             ids = ref[field]['values']
             values = [v for v in values if v in ids]
             if values:
                 mapped.append((field, ', '.join(values), ref[field]['id'], ', '.join(str(ids[v]) for v in values)))
-                used.update(SOURCES[field], [field])
-        return mapped, [(n, v) for n, v in params if n not in used and not _junk(n, v)]
+                used.update(sources[field], [field])
+        if not mapped:  # товар не из этой категории, характеристики не трогаем
+            return mapped, params
+        return mapped, [(n, v) for n, v in params if n not in used and not junk(n, v)]
