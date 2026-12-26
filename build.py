@@ -203,6 +203,7 @@ def main():
     susp_re = re.compile(cfg.get('suspicious_excluded_regex', r'навушник|наушник|airpods|buds|годинник|часы|watch|ноутбук|macbook|ipad pencil|стилус|автомоб|тримач|держател|кабел|зарядн|powerbank|павербанк'), re.I)
     stop_rz = {str(x) for x in cfg.get('stop_rz_ids', [])}
     excl_stop = bool(cfg.get('exclude_stop_categories', False))
+    stop_brand = {b.lower() for b in cfg.get('stop_brands', [])}
 
     for o in iter_offers(a.src):
         rep['src_offers'] += 1
@@ -277,6 +278,8 @@ def main():
         flags = []
         vendor = clean(o.findtext('vendor'))
         vl = vendor.lower()
+        if vl in stop_brand:
+            rep['excluded_stop_brand'] += 1; issues.write(f'{oid}\tstop_brand\t{vendor}\n'); continue
         if not vendor:
             vendor = 'Без бренду'; rep['vendor_empty->no_brand'] += 1; flags.append('empty_vendor')
             if not has_country:
