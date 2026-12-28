@@ -3,7 +3,7 @@
 Значение попадает в фид, только если оно есть в справочнике rz_reference/<rz_id>.json.
 Чего нет ни в характеристиках prom, ни в названии, остаётся пустым.
 Категории: 146341 «Зарядні пристрої» (правила здесь), 80073 «Кабелі та адаптери» (rz_cables.py),
-387969 «Універсальні мобільні батареї» (rz_powerbanks.py).
+387969 «Універсальні мобільні батареї» (rz_powerbanks.py), 80027 «Навушники» (rz_headphones.py).
 """
 import json
 import os
@@ -11,6 +11,7 @@ import re
 from collections import defaultdict
 
 import rz_cables
+import rz_headphones
 import rz_powerbanks
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -247,6 +248,7 @@ EXTRACTORS = {
     '146341': (charger_fields, SOURCES, _junk),
     '80073': (rz_cables.cable_fields, rz_cables.SOURCES, rz_cables.junk),
     '387969': (rz_powerbanks.powerbank_fields, rz_powerbanks.SOURCES, rz_powerbanks.junk),
+    '80027': (rz_headphones.headphone_fields, rz_headphones.SOURCES, rz_headphones.junk),
 }
 
 
