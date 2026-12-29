@@ -42,12 +42,14 @@ jobs:
         run: |
           if gh release view feeds >/dev/null 2>&1; then gh release download feeds -p state.json -D . ; else echo "{}" > state.json; fi
           python -c "import json;n=len(json.load(open('state.json')));print('state entries',n)"
+          names=""; if gh release view feeds >/dev/null 2>&1; then names=$(gh release view feeds --json assets -q '.assets[].name'); fi
+          if grep -qx anchors.json <<< "$names"; then gh release download feeds -p anchors.json -D . ; else echo "{}" > anchors.json; fi
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Build
         run: |
           ORIG=""; [ -f orig.xml ] && ORIG="--orig orig.xml"
-          python build.py prom.xml out --config config.json --state state.json --catmap category_map.json $ORIG
+          python build.py prom.xml out --config config.json --state state.json --anchors anchors.json --catmap category_map.json $ORIG
       - name: Sanity check
         run: |
           python - <<'PY'
@@ -61,5 +63,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view feeds >/dev/null 2>&1 || gh release create feeds --title "Rozetka feeds" --notes "Автообновляемые фиды. full.xml - полный, lite.xml - цены/наличие."
-          cp state.json out/state.json
-          gh release upload feeds out/full.xml out/lite.xml out/test.xml out/test2.xml out/report.json out/issues.tsv out/exclusion_review.tsv out/state.json --clobber
+          cp state.json anchors.json out/
+          gh release upload feeds out/full.xml out/lite.xml out/test.xml out/test2.xml out/report.json out/issues.tsv out/exclusion_review.tsv out/state.json out/anchors.json --clobber
+      - name: Send current donors to the private Google Sheet (optional)
+        if: ${{ hashFiles('donors.json') != '' }}
+        continue-on-error: true   # таблица не должна мешать фиду
+        env:
+          DONORS_SHEET_URL: ${{ secrets.DONORS_SHEET_URL }}
+        run: |
+          if [ -z "$DONORS_SHEET_URL" ]; then echo "DONORS_SHEET_URL not set, skipping"; exit 0; fi
+          curl -fsSL --max-time 300 -H 'Content-Type: application/json' --data-binary @donors.json "$DONORS_SHEET_URL" | grep -qx ok && echo sent
