@@ -9,6 +9,7 @@ from datetime import datetime, timezone, timedelta
 from urllib.parse import quote, urlsplit, urlunsplit
 from lxml import etree
 
+import donors
 from rz_params import Mapper
 
 CTRL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f]')
@@ -84,6 +85,8 @@ def main():
     ap.add_argument('--overrides', default='group_overrides.json', help='{"site_group|prom_rubric": prom_rubric}')
     ap.add_argument('--extra-cats', dest='extra_cats', default='extra_categories.json', help='{prom_rubric: name} for override targets absent in src')
     ap.add_argument('--catmap', default='category_map.json', help='{src category id: rozetka rz_id}')
+    ap.add_argument('--groups', default='offer_groups.json', help='{offer id: [donor offer ids]}: duplicates merged into one offer')
+    ap.add_argument('--anchors', default=None, help='anchors.json: last published XML of merged offers (used when prom drops them)')
     a = ap.parse_args()
     cfg = json.load(open(a.config, encoding='utf-8'))
     excl_roots = set(cfg['exclude_root_categories'])
@@ -156,12 +159,44 @@ def main():
             return excluded_group(gid)
         return excluded_group(cid)
 
+    # duplicates: one permanent offer per group, price/stock from the cheapest donor in stock
+    try:
+        groups = json.load(open(a.groups, encoding='utf-8'))
+    except FileNotFoundError:
+        groups = {}
+    anchors_old = {}
+    if a.anchors:
+        try:
+            anchors_old = json.load(open(a.anchors, encoding='utf-8'))
+        except FileNotFoundError:
+            pass
+    stop_vendors = {b.lower() for b in cfg.get('stop_brands', [])}
+    wanted = set(groups) | {d for ds in groups.values() for d in ds}
+    found = {}
+    for o in iter_offers(a.src) if wanted else ():
+        oid = clean(o.get('id'))
+        if oid in wanted and clean(o.findtext('vendor')).lower() not in stop_vendors:
+            price, old, stock, live = donors.numbers(o)
+            found[oid] = {'id': oid, 'price': price, 'old': old, 'stock': stock, 'available': live,
+                          'article': clean(o.findtext('article') or o.findtext('vendorCode')), 'name': clean(o.findtext('name'))}
+    donor_of, hidden, price_alerts = {}, set(), []
+    for gid, ds in groups.items():
+        if gid not in found and gid not in anchors_old:
+            continue  # nothing to publish the offer from: leave the donors as separate offers
+        best, dropped = donors.choose([found[x] for x in [gid, *ds] if x in found],
+                                      cfg.get('own_stock_prefix', 'mb-'), cfg.get('donor_max_price_ratio', 3))
+        donor_of[gid] = best
+        hidden.update(ds)
+        price_alerts += [(gid, m['id'], m['price']) for m in dropped]
+
     # pass 1: name counts among kept offers
     rep = Counter()
     names = Counter()
     for o in iter_offers(a.src):
         c0 = o.findtext('categoryId')
         n0 = clean(o.findtext('name'))
+        if clean(o.get('id')) in hidden:
+            continue
         if (not excluded(c0, clean(o.get('id'))) or any(k.search(n0) and not (g and g.search(n0)) for k, g in rescue)) and not (c0 in name_excl and name_excl[c0].search(n0)) and not (gx and gx.search(n0) and not (gxg and gxg.search(n0))):
             names[clean(o.findtext('name'))] += 1
 
@@ -205,8 +240,14 @@ def main():
     excl_stop = bool(cfg.get('exclude_stop_categories', False))
     stop_brand = {b.lower() for b in cfg.get('stop_brands', [])}
 
+    for gid, did, p in price_alerts:
+        rep['donor_price_suspicious'] += 1; issues.write(f'{gid}\tdonor_price_suspicious\t{did}: {p}\n')
+    anchors_new = {}
+
     for o in iter_offers(a.src):
         rep['src_offers'] += 1
+        if clean(o.get('id')) in hidden:
+            rep['merged_into_other_offer'] += 1; continue
         cid = o.findtext('categoryId')
         if excluded(cid, clean(o.get('id'))):
             nm = clean(o.findtext('name'))
@@ -261,6 +302,13 @@ def main():
         if old is not None and old <= price:
             old = None; rep['price_old_dropped'] += 1
         cur = clean(o.findtext('currencyId')) or 'UAH'
+        if oid in donor_of:
+            d = donor_of[oid]
+            if d:
+                price, stock, available = d['price'], d['stock'], True
+                old = d['old'] if d['old'] and d['old'] > price else None
+            else:
+                stock, available = 0, False
 
         # params
         params = []
@@ -371,6 +419,11 @@ def main():
         lines += [f'<param name="{esc(n)}" paramid="{pid}" valueid="{vid}">{esc(v)}</param>' for n, v, pid, vid in mapped]
         lines += [f'<param name="{esc(n)}">{esc(v)}</param>' for n, v in params]
         lines.append('</offer>')
+        if oid in donor_of:
+            rep['merged_offers'] += 1; rep['merged_offers_available'] += available
+            anchors_new[oid] = {'xml': '\n'.join(lines), 'price': price, 'currencyId': cur, 'categoryId': cid,
+                                'cats': [[c, *cats[c], catmap.get(c)] for c in chain(cats, cid)],
+                                'test': bool(mapped and catmap.get(cid) in test_rz_ids)}
         full_body.write('\n'.join(lines) + '\n')
         # small test feed: a couple of offers per root category + a few edge cases
         root_name = cats[chain(cats, cid)[0]][0]
@@ -398,6 +451,26 @@ def main():
         state_new[oid] = {'price': price_s, 'currencyId': cur, 'categoryId': cid}
         rep['kept'] += 1
         rep['kept_available'] += available
+
+    # merged offers whose own card is gone from prom: keep the id alive on cached content
+    for gid, c in anchors_old.items():
+        if gid not in donor_of or gid in found:
+            continue
+        for k, n, p, rz in c['cats']:
+            cats.setdefault(k, (n, p))
+            if rz: catmap.setdefault(k, rz)
+        cid, d = c['categoryId'], donor_of[gid]
+        price, old, stock = (d['price'], d['old'], d['stock']) if d else (c['price'], None, 0)
+        xml = donors.patch(c['xml'], price, old, stock, bool(d))
+        anchors_new[gid] = {**c, 'xml': xml, 'price': price}
+        full_body.write(xml + '\n'); used_cats.update(chain(cats, cid))
+        if c['test']:
+            test_lines.append(xml + '\n'); test_cats.update(chain(cats, cid))
+        price_s = f'{price:.2f}'.rstrip('0').rstrip('.')
+        lite_body.write(f'<offer id="{gid}" available="{"true" if d else "false"}"><price>{price_s}</price><currencyId>{c["currencyId"]}</currencyId><categoryId>{cid}</categoryId><stock_quantity>{stock}</stock_quantity></offer>\n')
+        state_new[gid] = {'price': price_s, 'currencyId': c['currencyId'], 'categoryId': cid}
+        rep['kept'] += 1; rep['kept_available'] += bool(d)
+        rep['merged_offers'] += 1; rep['merged_offers_available'] += bool(d); rep['merged_offers_from_cache'] += 1
 
     # offers that disappeared from prom since last run -> out of stock in lite feed
     for oid, s in state_old.items():
@@ -443,6 +516,16 @@ def main():
     rep['test_roots'] = len(test_by_root)
     if a.state:
         json.dump(state_new, open(a.state, 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
+    if a.anchors:
+        json.dump(anchors_new, open(a.anchors, 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
+    if donor_of:  # for the private Google Sheet, not published to the release
+        with open('donors.json', 'w', encoding='utf-8') as w:
+            json.dump([{'offer': g, 'name': (found.get(g) or found.get(groups[g][0]) or {}).get('name', ''),
+                        'donor': d['article'] if d else '', 'donor_id': d['id'] if d else '',
+                        'price': d['price'] if d else '', 'stock': d['stock'] if d else 0,
+                        'others': ', '.join(f"{found[x]['article']}: {found[x]['price']:g}" for x in [g, *groups[g]]
+                                            if x in found and found[x]['available'] and d and x != d['id'])}
+                       for g, d in donor_of.items() if g in anchors_new], w, ensure_ascii=False)
     rep['categories'] = len(used_cats)
     rep['categories_with_rz_id'] = sum(1 for c in used_cats if c in catmap)
     json.dump(dict(rep), open(os.path.join(a.out, 'report.json'), 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
